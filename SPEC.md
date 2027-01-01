@@ -101,7 +101,7 @@ Out of scope:
 - Runtime Java: Temurin 21 minimal via `jlink` (`java.base,java.desktop,java.logging`, sekitar 46 MB) berisi `java` dan `keytool`, dibundel di dalam exe.
 - Tool eksternal: `APKEditor.jar` 1.4.9, `apktool.jar` 3.0.3, dan `uber-apk-signer.jar` 1.3.0, semuanya dibundel.
 - Dependency Python: `pyaxmlparser` untuk manifest, `lief` untuk ELF symbol table, dan `Pillow` untuk validasi serta resizing icon.
-- Keystore release dibuat dengan `keytool`, disimpan di `%LOCALAPPDATA%\cloneclient\keystore`, password minimal 6 karakter, diminta saat proses dan tidak pernah ditulis ke log.
+- Keystore release dibuat dengan `keytool`, disimpan di `%LOCALAPPDATA%\cloneclient\keystore`, password minimal 6 karakter dan tidak pernah ditulis ke log. Password yang sudah terbukti cocok disimpan di `%LOCALAPPDATA%\cloneclient\keystores.json`, terenkripsi DPAPI untuk akun Windows aktif.
 
 ## 7. Aturan penggantian
 
@@ -189,7 +189,7 @@ Out of scope:
 Sudah diputuskan:
 
 - JAR dan runtime Temurin 21 (`jlink`, modul `java.base,java.desktop,java.logging`) dibundel dan diverifikasi; exe tidak membutuhkan JDK host.
-- Keystore release digenerate dengan `keytool`; password minimal 6 karakter, diminta saat proses dan tidak disimpan.
+- Keystore release digenerate dengan `keytool`; password minimal 6 karakter, diketik sekali lalu disimpan terenkripsi DPAPI.
 - Format input: `.xapk` dan `.apk`.
 - Bahasa UI: English.
 - Sertifikat: RSA 2048, validity 10000 hari, alias `cloneclient`, CN `CloneClient`.

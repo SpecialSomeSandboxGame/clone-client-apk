@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from cloneclient.shared.errors import InputError, ToolError
 
 KEY_DNAME = "CN=CloneClient, OU=Development, O=CloneClient, L=Unknown, ST=Unknown, C=US"
 VALIDITY_DAYS = "10000"
+PRIVATE_KEY_LINE = re.compile(r"^(.+), \w{3} \d{1,2}, \d{4}, PrivateKeyEntry", re.MULTILINE)
 
 
 def default_keystore_path() -> Path:
@@ -72,6 +74,32 @@ def ensure_keystore(
     if not path.exists():
         raise ToolError("keytool did not create a keystore")
     return path
+
+
+def find_aliases(path: Path, password: str, toolchain: Toolchain) -> tuple[str, ...]:
+    """Return the signing keys in a keystore, and reject a wrong password."""
+    result = run_command(
+        [
+            toolchain.keytool,
+            # The listing is translated, a fixed language keeps it parseable.
+            "-J-Duser.language=en",
+            "-J-Duser.country=US",
+            "-list",
+            "-keystore",
+            path,
+            "-storepass",
+            password,
+        ],
+        timeout=60,
+    )
+    if result.returncode != 0:
+        if "password was incorrect" in result.output:
+            raise InputError("Wrong password for this keystore.")
+        raise InputError("This file could not be opened as a keystore.")
+    aliases = tuple(PRIVATE_KEY_LINE.findall(result.output))
+    if not aliases:
+        raise InputError("This keystore has no signing key.")
+    return aliases
 
 
 def _validate(path: Path, password: str, alias: str, toolchain: Toolchain) -> None:

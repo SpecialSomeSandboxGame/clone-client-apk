@@ -19,8 +19,10 @@ from PySide6.QtWidgets import (
 )
 
 from cloneclient.domain.settings import WindowGeometry
+from cloneclient.infrastructure.keystore_store import KeystoreStore
 from cloneclient.services.diagnostics_service import collect_diagnostics
 from cloneclient.services.inspect_service import InspectService
+from cloneclient.services.keystore_service import KeystoreService
 from cloneclient.services.repack_service import RepackService
 from cloneclient.services.settings_service import SettingsService
 from cloneclient.shared.constants import APP_NAME
@@ -36,6 +38,7 @@ class MainWindow(QMainWindow):
         settings_service: SettingsService,
         inspect_service: InspectService | None = None,
         repack_service: RepackService | None = None,
+        keystore_service: KeystoreService | None = None,
     ) -> None:
         super().__init__()
         self._settings_service = settings_service
@@ -75,6 +78,7 @@ class MainWindow(QMainWindow):
         self.repackager = RepackagerView(
             inspect_service or InspectService(),
             repack_service or RepackService(),
+            keystore_service or KeystoreService(KeystoreStore()),
             settings_service,
         )
         self.help_button.clicked.connect(self.repackager.show_help)

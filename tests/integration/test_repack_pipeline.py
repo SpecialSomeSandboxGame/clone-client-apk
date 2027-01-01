@@ -52,8 +52,8 @@ def test_repack_pipeline_end_to_end(tmp_path: Path) -> None:
     assert result.output_apk.exists()
     assert result.verification.passed
     assert manifest.package_name == NEW_PACKAGE
-    assert manifest.min_sdk == 32
-    assert manifest.target_sdk == 37
+    assert manifest.min_sdk == result.info.min_sdk
+    assert manifest.target_sdk == result.info.target_sdk
 
     manifest_xml = read_manifest_xml(result.output_apk)
     application = ET.fromstring(manifest_xml).find("application")

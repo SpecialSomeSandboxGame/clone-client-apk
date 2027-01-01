@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0
+
+- Added a keystore list. A saved keystore needs no input, its password and key are remembered.
+- New creates a keystore with a generated password. Import opens an existing file, its password is asked once and the key alias is detected.
+- Passwords are saved only when they open the keystore and are encrypted with Windows DPAPI for the current account.
+- Keystores in the app folder appear in the list even when their password is not saved yet.
+- The keystore password is now checked before the merge stage, so a wrong password no longer fails after the slow stages.
+- A saved keystore whose file is missing blocks the repack instead of being replaced by a new key.
+
 ## 0.5.0
 
 - Added optional replacement for the `www.growtopia1.com` and `www.growtopia2.com` server hosts inside native libraries.

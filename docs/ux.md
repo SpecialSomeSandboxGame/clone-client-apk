@@ -71,8 +71,8 @@ The Repack tab now has one page scroll and a fixed footer:
     action. Both fields are empty by default so the source name and icon stay.
   - Server endpoints: optional Server 1 and Server 2 replacement hosts, each
     exactly 18 characters, with inline errors.
-  - Output and signing: output folder, keystore password (minimum 6 characters),
-    release keystore, and an advanced alias field.
+  - Output and signing: output folder, and a keystore list with New and Import. A
+    password field appears only for a keystore whose password is not saved yet.
 - Right column: context and outcome.
   - Package details: only data that is not already in the left column
     (version, SDK, ABIs, densities, languages, OBB) plus rename warnings.
@@ -112,7 +112,8 @@ diagnostics.
 - "Server 1 endpoint must be exactly 18 characters."
 - "Servers are replaced inside the native library; empty fields keep the current endpoints."
 - "Key password must be at least 6 characters."
-- "Used for this session only. Minimum 6 characters. Keep one keystore for all releases."
+- "Ready to use. The password is saved."
+- "Enter the password you chose when you made this keystore. You only do this once."
 - Failure states name the failed stage and offer "Try again".
 - Success states offer "Open folder", "Copy path", and "Repack another".
 

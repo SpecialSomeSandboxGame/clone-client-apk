@@ -40,7 +40,7 @@ adb shell appops set com.android.shell REQUEST_INSTALL_PACKAGES allow
 - The manifest package, component names, authorities, and permissions use `com.dev_rt.growtopia`.
 - Java classes and smali directories use `com.dev_rt.growtopia`; `classes*.dex` has no old package references.
 - `libgrowtopia.so` has no old full package, path, or `com.rtsoft.` prefix strings.
-- `libgrowtopia.so` has 0 old dynamic JNI symbols and 32 new `Java_com_dev_1rt_growtopia_*` dynamic symbols.
+- `libgrowtopia.so` has 0 old dynamic JNI symbols and only new `Java_com_dev_1rt_growtopia_*` dynamic symbols (32 in 5.62, 34 in 5.63).
 - Old `Java_com_rtsoft_growtopia_*` text may remain in `.rodata` as string literals. The verifier allows them because they are not dynamic symbols and are not used for lookup.
 - When an app name was requested, the application and launcher labels match it. When an icon was requested, `android:icon` and `android:roundIcon` use `@mipmap/cloneclient_icon` and the APK contains five mipmap PNGs.
 - The new data path is `Android/data/com.dev_rt.growtopia`. Old data under `Android/data/com.rtsoft.growtopia` is not migrated.
