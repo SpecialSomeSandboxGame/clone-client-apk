@@ -10,3 +10,4 @@
 - Never includes a `Co-authored-by` trailer or any co-author credit in git commits, and wants any co-author configuration, commit template, trailer, or hook disabled or removed. Confidence: 0.95
 - Keeps API keys in environment variables (e.g. `EXA_API_KEY`) and expects configs to reference the env var instead of embedding the secret literal. Confidence: 0.7
 - Keeps CI minimal: prefers a build-on-push-to-`main` workflow that publishes an artifact, and rejects tag-triggered automated GitHub Release workflows as unnecessary. Confidence: 0.6
+- Wants to review generated release titles and message bodies in chat and approve them before the assistant creates the tag or publishes anything. Confidence: 0.6

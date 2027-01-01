@@ -46,7 +46,7 @@ The source run prefers `runtime/bin/java.exe` when it exists, so the development
 1. Open the Repack tab.
 2. Choose an `.xapk` or `.apk`, or drop it on the source card. Inspection runs automatically.
 3. Review Package details and the rename warning.
-4. Set the output folder, application id, optional app name, icon, Server 1, Server 2, and keystore password. The application id must be exactly the same length as the source package. Server values must be exactly 18 characters. The keystore password must be at least 6 characters. The keystore alias stays under Advanced.
+4. Set the output folder, application id, optional app name, icon, Server 1, Server 2, and release keystore. The application id must be exactly the same length as the source package. Server values must be exactly 18 characters. Choose a saved keystore from the list, or click New to create one. Import opens a keystore file you already have and asks for its password once.
 5. Click Repack APK. Merge, decode, rename, appearance, rebuild, sign, and verify run with a visible stage list. Cancel is available while the job runs.
 6. On success, use Open folder or Copy path. On failure, use Try again and open the details for the full log.
 
@@ -55,6 +55,14 @@ Keyboard: `Ctrl+O` chooses a package, `Ctrl+R` repacks, `Esc` cancels.
 The design rationale, state model, and screenshots are in `docs/ux.md`.
 
 ![Ready to repack](docs/ux-ready.png)
+
+## Saved keystores
+
+- New keystores get a generated password, which you can change before creating. Use Show password to read it later.
+- A password is saved only after it opened the keystore. The key alias is read from the keystore.
+- The list is stored in `%LOCALAPPDATA%\cloneclient\keystores.json`. Passwords are encrypted with Windows DPAPI, so another Windows account or PC cannot read them.
+- Keep your own backup of the keystore file and its password. The saved password is lost when Windows is reinstalled, and an app signed with another key cannot update the installed one.
+- Forget removes only the saved password. The keystore file stays where it is.
 
 ## Rename behavior
 
@@ -65,7 +73,7 @@ The design rationale, state model, and screenshots are in `docs/ux.md`.
 - Optional server endpoints: Server 1 and Server 2 replace `www.growtopia1.com` and `www.growtopia2.com` inside every native library that contains them. Both values use the same 18-character length, so the replacement stays in place.
 - `resources.arsc` is rebuilt with the new package name.
 - `libgrowtopia.so` is rewritten in place. Every string replacement keeps the original length, so offsets do not move:
-  - The 32 `Java_com_rtsoft_growtopia_*` dynamic symbols become `Java_com_dev_1rt_growtopia_*` through LIEF, which also rebuilds the ELF hash tables.
+  - The `Java_com_rtsoft_growtopia_*` dynamic symbols become `Java_com_dev_1rt_growtopia_*` through LIEF, which also rebuilds the ELF hash tables.
   - Full package strings, path strings, and the partial `com.rtsoft.` prefix become `com.dev_rt.growtopia`, `com/dev_rt/growtopia`, and `com.dev_rt.`.
 - Old JNI names may remain as string literals in `.rodata`. They are not dynamic symbols and are not used for lookup; the verifier checks the dynamic symbol table.
 - The new data directory is `Android/data/com.dev_rt.growtopia`. Existing data under the old package is not migrated.

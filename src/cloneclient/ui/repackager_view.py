@@ -16,12 +16,15 @@ from PySide6.QtGui import (
     QKeySequence,
     QPixmap,
     QShortcut,
+    QWheelEvent,
 )
 from PySide6.QtWidgets import (
+    QComboBox,
     QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -37,21 +40,22 @@ from PySide6.QtWidgets import (
 )
 
 from cloneclient.domain.apk import ApkInfo
+from cloneclient.domain.keystore_profile import KeystoreProfile
 from cloneclient.domain.rename import build_rename_plan
 from cloneclient.domain.server import SERVER_1, SERVER_2, validate_server
 from cloneclient.infrastructure.appearance import validate_app_name, validate_icon
-from cloneclient.infrastructure.keystore import default_keystore_path
+from cloneclient.infrastructure.keystore_store import same_file
 from cloneclient.services.inspect_service import InspectService
+from cloneclient.services.keystore_service import KeystoreService
 from cloneclient.services.repack_service import RepackRequest, RepackResult, RepackService
 from cloneclient.services.settings_service import SettingsService
 from cloneclient.shared.constants import (
     DEFAULT_KEYSTORE_ALIAS,
-    KEY_PASSWORD_MIN_MESSAGE,
-    MIN_KEY_PASSWORD_LENGTH,
     NEW_PACKAGE,
     OLD_PACKAGE,
 )
-from cloneclient.shared.errors import InputError
+from cloneclient.shared.errors import CloneClientError, InputError
+from cloneclient.ui.keystore_dialog import NewKeystoreDialog
 from cloneclient.ui.worker import FunctionWorker, LogLine, Progress
 
 logger = logging.getLogger("cloneclient.ui.repackager")
@@ -108,11 +112,18 @@ def _format_size(size: int) -> str:
     return f"{value:.1f} GB"
 
 
+class _KeystoreCombo(QComboBox):
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        # Scrolling the page over the list must not switch the signing key.
+        event.ignore()
+
+
 class RepackagerView(QWidget):
     def __init__(
         self,
         inspect_service: InspectService,
         repack_service: RepackService,
+        keystore_service: KeystoreService,
         settings_service: SettingsService | None = None,
         check_tools_on_start: bool = True,
         parent: QWidget | None = None,
@@ -121,6 +132,7 @@ class RepackagerView(QWidget):
         self._inspect_service = inspect_service
         self._repack_service = repack_service
         self._settings_service = settings_service
+        self._keystore_service = keystore_service
         self._worker: FunctionWorker | None = None
         self._tools_worker: FunctionWorker | None = None
         self._info: ApkInfo | None = None
@@ -132,7 +144,6 @@ class RepackagerView(QWidget):
         self._tools_ready = False
         self._tools_checked = False
         self._tools_message = "Java and tools have not been checked yet."
-        self._keystore_ok = True
         self._left_scroll: QScrollArea | None = None
         self._right_scroll: QScrollArea | None = None
         self._tools_timer: QTimer | None = None
@@ -338,60 +349,52 @@ class RepackagerView(QWidget):
         self.output_error.hide()
         destination_layout.addWidget(self.output_error)
 
-        destination_layout.addWidget(_field_label("Keystore password"))
-        self.password_edit = QLineEdit()
-        self.password_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.password_edit.setPlaceholderText(f"At least {MIN_KEY_PASSWORD_LENGTH} characters")
-        self.password_toggle = QToolButton()
-        self.password_toggle.setText("Show")
-        self.password_toggle.setCheckable(True)
-        password_row = QHBoxLayout()
-        password_row.setContentsMargins(0, 0, 0, 0)
-        password_row.setSpacing(8)
-        password_row.addWidget(self.password_edit, 1)
-        password_row.addWidget(self.password_toggle)
-        destination_layout.addLayout(password_row)
-        self.password_error = _label("", "error", True)
-        self.password_error.hide()
-        destination_layout.addWidget(self.password_error)
-        destination_layout.addWidget(
-            _muted(
-                "Used for this session only. Minimum "
-                f"{MIN_KEY_PASSWORD_LENGTH} characters. "
-                "Keep one keystore for all releases.",
-                True,
-            )
-        )
-
-        destination_layout.addWidget(_field_label("Release keystore"))
-        self.keystore_edit = QLineEdit(str(default_keystore_path()))
-        self.keystore_button = QPushButton("Choose...")
+        destination_layout.addWidget(_field_label("Keystore"))
+        self.keystore_combo = _KeystoreCombo()
+        self.keystore_new = QPushButton("New...")
+        self.keystore_new.setToolTip("Create a keystore")
+        self.keystore_import = QPushButton("Import...")
+        self.keystore_import.setToolTip("Use a keystore file you already have")
         keystore_row = QHBoxLayout()
         keystore_row.setContentsMargins(0, 0, 0, 0)
         keystore_row.setSpacing(8)
-        keystore_row.addWidget(self.keystore_edit, 1)
-        keystore_row.addWidget(self.keystore_button)
+        keystore_row.addWidget(self.keystore_combo, 1)
+        keystore_row.addWidget(self.keystore_new)
+        keystore_row.addWidget(self.keystore_import)
         destination_layout.addLayout(keystore_row)
-        self.keystore_status = _muted("", True)
-        destination_layout.addWidget(self.keystore_status)
 
-        self.advanced_button = QToolButton()
-        self.advanced_button.setText("Advanced")
-        self.advanced_button.setCheckable(True)
-        self.advanced_button.setArrowType(Qt.ArrowType.RightArrow)
-        destination_layout.addWidget(self.advanced_button, 0, Qt.AlignmentFlag.AlignLeft)
-        self.alias_container = QWidget()
-        alias_layout = QVBoxLayout(self.alias_container)
-        alias_layout.setContentsMargins(0, 0, 0, 0)
-        alias_layout.setSpacing(4)
-        alias_layout.addWidget(_field_label("Keystore alias"))
-        self.alias_edit = QLineEdit(DEFAULT_KEYSTORE_ALIAS)
-        alias_layout.addWidget(self.alias_edit)
-        alias_layout.addWidget(
-            _muted("Only change this when your keystore uses another alias.", True)
-        )
-        self.alias_container.hide()
-        destination_layout.addWidget(self.alias_container)
+        self.keystore_status = _muted("", True)
+        self.keystore_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.password_show = QToolButton()
+        self.password_show.setObjectName("link")
+        self.password_show.setCheckable(True)
+        self.keystore_forget = QToolButton()
+        self.keystore_forget.setObjectName("link")
+        self.keystore_forget.setText("Forget password")
+        self.keystore_forget.setToolTip("The keystore file is kept.")
+        status_row = QHBoxLayout()
+        status_row.setContentsMargins(0, 0, 0, 0)
+        status_row.setSpacing(8)
+        status_row.addWidget(self.keystore_status, 1)
+        status_row.addWidget(self.password_show)
+        status_row.addWidget(self.keystore_forget)
+        destination_layout.addLayout(status_row)
+
+        # Only a keystore without a saved password needs any input.
+        self.unlock_panel = QWidget()
+        unlock_row = QHBoxLayout(self.unlock_panel)
+        unlock_row.setContentsMargins(0, 0, 0, 0)
+        unlock_row.setSpacing(8)
+        self.password_edit = QLineEdit()
+        self.password_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.password_edit.setPlaceholderText("Password of this keystore")
+        self.unlock_button = QPushButton("Save password")
+        unlock_row.addWidget(self.password_edit, 1)
+        unlock_row.addWidget(self.unlock_button)
+        destination_layout.addWidget(self.unlock_panel)
+        self.password_error = _label("", "error", True)
+        self.password_error.hide()
+        destination_layout.addWidget(self.password_error)
         layout.addWidget(destination_card)
         layout.addStretch(1)
 
@@ -454,7 +457,6 @@ class RepackagerView(QWidget):
             "Server 2",
             "Output folder",
             "Keystore",
-            "Password",
         ):
             label = _label("", "stageFailed", True)
             label.hide()
@@ -561,7 +563,8 @@ class RepackagerView(QWidget):
     def _connect(self) -> None:
         self.input_button.clicked.connect(self.browse_input)
         self.output_button.clicked.connect(self.browse_output)
-        self.keystore_button.clicked.connect(self.browse_keystore)
+        self.keystore_new.clicked.connect(self.new_keystore)
+        self.keystore_import.clicked.connect(self.import_keystore)
         self.inspect_button.clicked.connect(self.inspect_input)
         self.repack_button.clicked.connect(self.repack)
         self.cancel_button.clicked.connect(self.cancel_repack)
@@ -575,10 +578,11 @@ class RepackagerView(QWidget):
         self.server1_edit.textChanged.connect(self._user_edited)
         self.server2_edit.textChanged.connect(self._user_edited)
         self.output_edit.textChanged.connect(self._user_edited)
-        self.keystore_edit.textChanged.connect(self._on_keystore_changed)
-        self.password_edit.textChanged.connect(self._user_edited)
-        self.password_toggle.toggled.connect(self._toggle_password)
-        self.advanced_button.toggled.connect(self._toggle_advanced)
+        self.keystore_forget.clicked.connect(self.forget_keystore)
+        self.keystore_combo.currentIndexChanged.connect(self._on_keystore_changed)
+        self.password_show.toggled.connect(self._update_keystore_status)
+        self.password_edit.returnPressed.connect(self.unlock_keystore)
+        self.unlock_button.clicked.connect(self.unlock_keystore)
         self.details_toggle.toggled.connect(self._toggle_details)
         self.copy_details_button.clicked.connect(self._copy_details)
         self.tools_button.clicked.connect(self.check_tools)
@@ -602,16 +606,13 @@ class RepackagerView(QWidget):
 
     def _load_settings(self) -> None:
         if self._settings_service is None:
-            self._update_keystore_status()
+            self._load_keystores()
             return
         settings = self._settings_service.load()
         if settings.repack_output_dir:
             self.output_edit.setText(settings.repack_output_dir)
-        if settings.keystore_path:
-            self.keystore_edit.setText(settings.keystore_path)
-        if settings.keystore_alias:
-            self.alias_edit.setText(settings.keystore_alias)
-        self._update_keystore_status()
+        last_used = Path(settings.keystore_path) if settings.keystore_path else None
+        self._load_keystores(last_used)
 
     # --------------------------------------------------------------- selection
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
@@ -825,8 +826,7 @@ class RepackagerView(QWidget):
         name_ok, icon_ok = self._validate_appearance()
         server1_ok, server2_ok = self._validate_servers()
         output_ok = self._validate_output()
-        keystore_ok = self._validate_keystore()
-        password_ok, password_message = self._validate_password()
+        keystore_ok, keystore_message = self._validate_keystore()
         # A background tool check must not block the primary action. The
         # repack worker discovers the same toolchain and reports a clear error
         # if Java is missing, so pending state stays non-blocking.
@@ -841,7 +841,6 @@ class RepackagerView(QWidget):
             and server2_ok
             and output_ok
             and keystore_ok
-            and password_ok
             and tools_ok
         )
         # Source stays quiet until the user has started a run. Flagging an empty
@@ -856,7 +855,6 @@ class RepackagerView(QWidget):
                 "Server 2": server2_ok or not self.server2_edit.text().strip(),
                 "Output folder": output_ok,
                 "Keystore": keystore_ok,
-                "Password": password_ok,
             }
         )
         self.repack_button.setEnabled(all_ok)
@@ -877,9 +875,7 @@ class RepackagerView(QWidget):
         elif not output_ok:
             reason = "Choose a valid output folder."
         elif not keystore_ok:
-            reason = "Choose a valid keystore path."
-        elif not password_ok:
-            reason = password_message
+            reason = keystore_message
         elif not tools_ok:
             reason = self._tools_message
         elif not self._tools_checked:
@@ -1024,30 +1020,14 @@ class RepackagerView(QWidget):
         self.output_error.hide()
         return True
 
-    def _validate_keystore(self) -> bool:
-        text = self.keystore_edit.text().strip()
-        if text and Path(text).is_dir():
-            self._keystore_ok = False
-            return False
-        self._keystore_ok = True
-        return True
-
-    def _validate_password(self) -> tuple[bool, str]:
-        password = self.password_edit.text()
-        if not password:
-            self.password_error.hide()
-            self.password_edit.setProperty("invalid", False)
-            _repolish(self.password_edit)
-            return False, "Enter the keystore password."
-        if len(password) < MIN_KEY_PASSWORD_LENGTH:
-            self.password_error.setText(KEY_PASSWORD_MIN_MESSAGE)
-            self.password_error.show()
-            self.password_edit.setProperty("invalid", True)
-            _repolish(self.password_edit)
-            return False, KEY_PASSWORD_MIN_MESSAGE
-        self.password_error.hide()
-        self.password_edit.setProperty("invalid", False)
-        _repolish(self.password_edit)
+    def _validate_keystore(self) -> tuple[bool, str]:
+        profile = self._keystore_profile()
+        if profile is None:
+            return False, "Create or import a keystore."
+        if not profile.path.is_file():
+            return False, "The keystore file is missing."
+        if profile.password is None:
+            return False, "Enter the keystore password and save it."
         return True, ""
 
     def _update_preflight(self, checks: dict[str, bool]) -> None:
@@ -1059,14 +1039,10 @@ class RepackagerView(QWidget):
             "Server 1": "Fix the Server 1 endpoint.",
             "Server 2": "Fix the Server 2 endpoint.",
             "Output folder": "Choose a writable output folder.",
-            "Keystore": "Choose a keystore file, not a folder.",
-            "Password": "Enter the keystore password.",
+            "Keystore": self._validate_keystore()[1],
         }
         if self.package_error.text() and not self.package_error.isHidden():
             hints["Application id"] = self.package_error.text()
-        password = self.password_edit.text()
-        if password and len(password) < MIN_KEY_PASSWORD_LENGTH:
-            hints["Password"] = KEY_PASSWORD_MIN_MESSAGE
         visible = False
         for key, label in self.blocker_labels.items():
             ok = checks.get(key, False)
@@ -1106,51 +1082,161 @@ class RepackagerView(QWidget):
     def _on_icon_changed(self) -> None:
         self._user_edited()
 
-    def browse_keystore(self) -> None:
-        start = self.keystore_edit.text().strip() or str(default_keystore_path())
-        path, _ = QFileDialog.getSaveFileName(
-            self,
-            "Select release keystore",
-            start,
-            "Keystore (*.jks *.keystore);;All files (*)",
-        )
-        if path:
-            self.keystore_edit.setText(path)
+    def _keystore_profile(self) -> KeystoreProfile | None:
+        return self.keystore_combo.currentData()
+
+    def _load_keystores(self, selected: Path | None = None) -> None:
+        """Fill the list and select the given file, or the first usable keystore."""
+        profiles = list(self._keystore_service.profiles())
+        index = next((i for i, profile in enumerate(profiles) if profile.ready), 0)
+        if selected is not None:
+            matches = (i for i, p in enumerate(profiles) if same_file(p.path, selected))
+            match = next(matches, None)
+            if match is not None:
+                index = match
+            elif selected.is_file():
+                index = len(profiles)
+                profiles.append(KeystoreProfile(selected))
+        names = [profile.path.stem.lower() for profile in profiles]
+        self.keystore_combo.blockSignals(True)
+        self.keystore_combo.clear()
+        for position, profile in enumerate(profiles):
+            text = profile.path.stem
+            if names.count(text.lower()) > 1:
+                text += f" - {profile.path.parent}"
+            self.keystore_combo.addItem(text, profile)
+            self.keystore_combo.setItemData(
+                position, str(profile.path), Qt.ItemDataRole.ToolTipRole
+            )
+        if not profiles:
+            self.keystore_combo.addItem("No keystore yet", None)
+        self.keystore_combo.setCurrentIndex(index)
+        self.keystore_combo.blockSignals(False)
+        self._on_keystore_changed()
 
     def _on_keystore_changed(self) -> None:
+        self.password_edit.clear()
+        self.password_error.hide()
+        self.password_show.setChecked(False)
         self._update_keystore_status()
         self._user_edited()
 
     def _update_keystore_status(self) -> None:
-        text = self.keystore_edit.text().strip()
-        if not text:
-            self.keystore_status.setText(
-                "The default release keystore will be created on the first repack."
+        profile = self._keystore_profile()
+        ready = profile is not None and profile.ready
+        missing = profile is not None and not profile.path.is_file()
+        if profile is None:
+            text = "Click New to make one. The password is created and remembered for you."
+        elif missing:
+            text = f"File is missing. Put it back at {profile.path}"
+        elif not ready:
+            text = (
+                "Enter the password you chose when you made this keystore. You only do this "
+                "once. Forgot it? Click New to make another keystore."
             )
-        elif Path(text).exists() and Path(text).is_dir():
-            self.keystore_status.setText("Choose a keystore file, not a folder.")
-        elif Path(text).exists():
-            self.keystore_status.setText(
-                "Existing keystore. Keep it for every release so updates install."
-            )
+        elif self.password_show.isChecked():
+            text = f"Password: {profile.password}"
         else:
-            self.keystore_status.setText("A new keystore will be created on the first repack.")
-        self.keystore_status.setObjectName(
-            "error" if "not a folder" in self.keystore_status.text() else "muted"
-        )
+            text = "Ready to use. The password is saved."
+        self.keystore_status.setText(text)
+        self.keystore_status.setObjectName("error" if missing else "muted")
         _repolish(self.keystore_status)
-
-    def _toggle_password(self, checked: bool) -> None:
-        self.password_edit.setEchoMode(
-            QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password
+        self.password_show.setText(
+            "Hide password" if self.password_show.isChecked() else "Show password"
         )
-        self.password_toggle.setText("Hide" if checked else "Show")
+        self.password_show.setVisible(ready)
+        self.keystore_forget.setVisible(profile is not None and profile.saved)
+        self.unlock_panel.setVisible(profile is not None and not missing and not ready)
 
-    def _toggle_advanced(self, checked: bool) -> None:
-        self.alias_container.setVisible(checked)
-        self.advanced_button.setArrowType(
-            Qt.ArrowType.DownArrow if checked else Qt.ArrowType.RightArrow
+    def new_keystore(self) -> None:
+        dialog = NewKeystoreDialog(self._keystore_service, self)
+        if dialog.exec() == NewKeystoreDialog.DialogCode.Accepted:
+            self.create_keystore(dialog.name_edit.text().strip(), dialog.password_edit.text())
+
+    def create_keystore(self, name: str, password: str) -> None:
+        self._run_keystore_task(
+            "Creating the keystore...",
+            lambda: self._keystore_service.create(name, password),
+            self._load_keystores,
         )
+
+    def import_keystore(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Choose a keystore file",
+            str(Path.home()),
+            "Keystore (*.jks *.keystore *.p12 *.pfx);;All files (*)",
+        )
+        if path:
+            self._load_keystores(Path(path))
+            if not self.unlock_panel.isHidden():
+                self.password_edit.setFocus()
+
+    def unlock_keystore(self) -> None:
+        profile = self._keystore_profile()
+        password = self.password_edit.text()
+        if self._busy or profile is None or not password:
+            return
+        self.password_error.hide()
+        self._run_keystore_task(
+            "Checking the password...",
+            lambda: self._keystore_service.find_aliases(profile.path, password),
+            lambda aliases: self._save_unlocked(profile.path, password, aliases),
+        )
+
+    def _save_unlocked(self, path: Path, password: str, aliases: tuple[str, ...]) -> None:
+        alias = aliases[0]
+        if len(aliases) > 1:
+            alias, accepted = QInputDialog.getItem(
+                self, "Choose a key", "This keystore has more than one key:", aliases, 0, False
+            )
+            if not accepted:
+                return
+        try:
+            self._keystore_service.save(path, alias, password)
+        except CloneClientError as exc:
+            self._show_keystore_error(str(exc))
+            return
+        self._load_keystores(path)
+
+    def _run_keystore_task(self, message: str, task, on_success) -> None:
+        def succeeded(result: object) -> None:
+            self._set_busy(False)
+            on_success(result)
+            self._save_settings()
+
+        def failed(error: str) -> None:
+            self._set_busy(False)
+            self._show_keystore_error(error.splitlines()[0])
+
+        self._set_busy(True, cancellable=False)
+        self.status.setText(message)
+        self._start_worker(lambda progress, log: task(), succeeded, failed)
+
+    def _show_keystore_error(self, message: str) -> None:
+        self.password_error.setText(message)
+        self.password_error.show()
+        self.password_edit.selectAll()
+        self.password_edit.setFocus()
+
+    def forget_keystore(self) -> None:
+        profile = self._keystore_profile()
+        if profile is None or not profile.saved:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Forget password",
+            f"Forget the password of {profile.path.stem}?\n\n"
+            "The keystore file is kept, but you need the password to use it again.",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self._keystore_service.forget(profile.path)
+        except OSError as exc:
+            self._show_keystore_error(f"Could not update the keystore list: {exc}")
+            return
+        self._load_keystores()
 
     # ------------------------------------------------------------------ tools
     def check_tools(self) -> None:
@@ -1214,10 +1300,12 @@ class RepackagerView(QWidget):
             self._set_footer_error(str(exc))
             self.package_edit.setFocus()
             return
-        password_ok, password_message = self._validate_password()
-        if not password_ok:
-            self._set_footer_error(password_message)
-            self.password_edit.setFocus()
+        # The file can disappear after the form was validated.
+        self._update_keystore_status()
+        profile = self._keystore_profile()
+        keystore_ok, keystore_message = self._validate_keystore()
+        if profile is None or not keystore_ok:
+            self._set_footer_error(keystore_message)
             return
         name_ok, icon_ok = self._validate_appearance()
         if not name_ok:
@@ -1242,18 +1330,11 @@ class RepackagerView(QWidget):
         icon_path = Path(icon_text) if icon_text else None
         server1 = self.server1_edit.text().strip()
         server2 = self.server2_edit.text().strip()
-        password = self.password_edit.text()
         output_text = self.output_edit.text().strip()
         output = Path(output_text) if output_text else source.parent / "output"
         if output.exists() and output.is_file():
             self._set_footer_error("Choose an output folder, not a file.")
             return
-        keystore_text = self.keystore_edit.text().strip()
-        keystore_path = Path(keystore_text) if keystore_text else None
-        if keystore_path is not None and keystore_path.exists() and keystore_path.is_dir():
-            self._set_footer_error("Choose a keystore file, not a folder.")
-            return
-        alias = self.alias_edit.text().strip() or DEFAULT_KEYSTORE_ALIAS
         request = RepackRequest(
             input_path=source,
             output_dir=output,
@@ -1262,9 +1343,9 @@ class RepackagerView(QWidget):
             icon_path=icon_path,
             server1=server1,
             server2=server2,
-            keystore_path=keystore_path,
-            keystore_password=password,
-            keystore_alias=alias,
+            keystore_path=profile.path,
+            keystore_password=profile.password or "",
+            keystore_alias=profile.alias,
         )
         self._result = None
         self._sticky_status = ""
@@ -1285,7 +1366,9 @@ class RepackagerView(QWidget):
         self._cancel_event = threading.Event()
         self._set_busy(True, cancellable=True)
         self._start_worker(
-            lambda progress, log: self._repack_worker(request, progress, log, self._cancel_event),
+            lambda progress, log: self._repack_worker(
+                request, profile, progress, log, self._cancel_event
+            ),
             self._on_repacked,
             self._on_repack_failed,
         )
@@ -1293,10 +1376,15 @@ class RepackagerView(QWidget):
     def _repack_worker(
         self,
         request: RepackRequest,
+        profile: KeystoreProfile,
         progress: Progress,
         log: LogLine,
         cancel_event: threading.Event | None,
     ) -> RepackResult:
+        # A wrong password has to fail here, signing starts only after the slow
+        # merge, decode, and rebuild stages.
+        progress(1, "Checking keystore")
+        self._keystore_service.check(profile)
         result = self._repack_service.repack(request, progress, log, cancel_event=cancel_event)
         log("")
         log("Patches:")
@@ -1402,12 +1490,13 @@ class RepackagerView(QWidget):
             self.icon_clear,
             self.server1_edit,
             self.server2_edit,
-            self.keystore_edit,
-            self.keystore_button,
+            self.keystore_combo,
+            self.keystore_new,
+            self.keystore_import,
+            self.keystore_forget,
+            self.password_show,
             self.password_edit,
-            self.password_toggle,
-            self.alias_edit,
-            self.advanced_button,
+            self.unlock_button,
             self.tools_button,
         ):
             widget.setEnabled(not busy)
@@ -1525,9 +1614,8 @@ class RepackagerView(QWidget):
             self._set_stage(status, "Done", "stageDone")
 
     def _mark_failed(self) -> None:
+        # No stage runs yet while the keystore and the input are checked.
         running = self._first_stage("Running")
-        if running is None:
-            running = STAGES[0]
         for name, status in self.stage_status.items():
             if name == running:
                 self._set_stage(status, "Failed", "stageFailed")
@@ -1590,11 +1678,12 @@ class RepackagerView(QWidget):
     def _save_settings(self) -> None:
         if self._settings_service is None:
             return
+        profile = self._keystore_profile()
         try:
             self._settings_service.save_repack_settings(
                 self.output_edit.text().strip(),
-                self.keystore_edit.text().strip(),
-                self.alias_edit.text().strip() or DEFAULT_KEYSTORE_ALIAS,
+                str(profile.path) if profile else "",
+                profile.alias if profile else DEFAULT_KEYSTORE_ALIAS,
             )
         except OSError as exc:
             logger.warning("could not save repack settings: %s", exc)

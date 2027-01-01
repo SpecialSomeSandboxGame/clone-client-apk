@@ -10,11 +10,13 @@ from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from cloneclient.domain.rename import build_rename_plan
+from cloneclient.infrastructure.keystore_store import KeystoreStore
 from cloneclient.infrastructure.logging_setup import configure_logging, install_exception_hook
 from cloneclient.infrastructure.paths import user_data_dir
 from cloneclient.infrastructure.settings_repository import SettingsRepository
 from cloneclient.infrastructure.toolchain import Toolchain
 from cloneclient.services.inspect_service import InspectService
+from cloneclient.services.keystore_service import KeystoreService
 from cloneclient.services.repack_service import RepackService
 from cloneclient.services.settings_service import SettingsService
 from cloneclient.shared.constants import APP_ID, APP_NAME, NEW_PACKAGE, OLD_PACKAGE
@@ -109,7 +111,12 @@ def run(
         except RuntimeError:
             sys.excepthook(*sys.exc_info())
         return 1
-    window = MainWindow(SettingsService(SettingsRepository()), InspectService(), RepackService())
+    window = MainWindow(
+        SettingsService(SettingsRepository()),
+        InspectService(),
+        RepackService(),
+        KeystoreService(KeystoreStore()),
+    )
     window.show()
     if smoke:
         app.processEvents()
